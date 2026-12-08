@@ -1,0 +1,44 @@
+# NOT BUILT OR RUN in the environment where this project was developed (no Docker available there).
+# Usage: cp .env.example .env  (fill in the two API keys), then: docker compose up --build
+services:
+  backend:
+    build: .
+    env_file: .env                       # holds the API keys: only the backend gets it
+    environment:
+      CHROMA_PERSIST_DIRECTORY: /data/chroma_db
+      SESSIONS_DB_PATH: /data/sessions/sessions.db
+    volumes:
+      - chroma_data:/data/chroma_db      # knowledge base (survives restarts)
+      - session_data:/data/sessions      # conversations (survives restarts)
+    ports:
+      - "127.0.0.1:8000:8000"
+    restart: unless-stopped
+
+  frontend:
+    build: .
+    command: ["streamlit", "run", "frontend/app.py", "--server.address=0.0.0.0", "--server.port=8501", "--server.headless=true"]
+    environment:
+      BACKEND_URL: http://backend:8000   # no env_file here: the UI never receives API keys
+    depends_on:
+      - backend
+    ports:
+      - "127.0.0.1:8501:8501"
+    restart: unless-stopped
+
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:2.35.7   # the version the workflow was tested with (via npm); tag not pulled here
+    environment:
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:?set a long random value in .env}
+      WEBHOOK_URL: http://localhost:5678/
+    volumes:
+      - n8n_data:/home/node/.n8n
+    ports:
+      - "127.0.0.1:5678:5678"
+    restart: unless-stopped
+    # After the first start: create the "Webhook Shared Secret" credential, import
+    # n8n/research-ingestion.workflow.json and set backend_url to http://backend:8000 (see docs/n8n.md).
+
+volumes:
+  chroma_data:
+  session_data:
+  n8n_data:

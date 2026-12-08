@@ -1,0 +1,15 @@
+# Exact versions the project was developed and tested with (Python 3.12, Node 22, n8n 2.35.7).
+# Use `pip install -r requirements-tested.txt` to reproduce the tested environment.
+fastapi==0.165.0
+uvicorn==0.54.0
+pydantic==2.14.4
+pydantic-settings==2.16.3
+python-dotenv==1.2.4
+httpx==0.29.0
+beautifulsoup4==4.15.0
+google-genai==3.6.1
+chromadb==1.5.9
+reportlab==5.0.1
+streamlit==1.67.0
+pytest==8.4.2
+pypdf==6.17.0

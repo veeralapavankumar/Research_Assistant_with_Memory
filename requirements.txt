@@ -1,0 +1,18 @@
+# Each phase adds only the packages it uses (no unused dependencies).
+fastapi>=0.115,<1.0
+uvicorn[standard]>=0.30,<1.0
+pydantic>=2.7,<3.0
+pydantic-settings>=2.3,<3.0
+python-dotenv>=1.0,<2.0
+# Phase 2: ingestion
+httpx>=0.27,<1.0
+beautifulsoup4>=4.12,<5.0
+# Phase 3: embeddings + vector store (Gemini API via Google's SDK)
+google-genai>=3.6,<4.0
+chromadb>=1.0,<2.0
+# Phase 5: sessions export + UI
+reportlab>=4.0,<6.0
+streamlit>=1.40
+# testing
+pytest>=8.0,<9.0
+pypdf>=4.0

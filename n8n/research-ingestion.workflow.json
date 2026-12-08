@@ -1,0 +1,344 @@
+{
+  "name": "Research Assistant: URL Ingestion",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Research Assistant: URL ingestion webhook\nPOST /webhook/ingest-urls with header X-Webhook-Secret and body {\"urls\": [...]}.\nSetup: create the Header Auth credential \"Webhook Shared Secret\" (name X-Webhook-Secret), set backend_url in \"Workflow Config\", then activate. See docs/n8n.md.",
+        "height": 140,
+        "width": 520
+      },
+      "id": "9ab65843-cc37-599b-bb06-a8a6e75d5720",
+      "name": "Setup Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -80,
+        -200
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "ingest-urls",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "3eeba4ad-5554-5a1b-ae80-350e5481796e",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "9c096a1f-9b79-5e0c-bb6f-63c00e491157",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "researchWebhookSecret",
+          "name": "Webhook Shared Secret"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "3601944b-275c-5ce1-b84b-e01f65e2c5f3",
+              "name": "backend_url",
+              "value": "http://localhost:8000",
+              "type": "string"
+            },
+            {
+              "id": "45717218-202d-5a0a-965a-75ac7d53ccc7",
+              "name": "max_urls",
+              "value": 20,
+              "type": "number"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "id": "731245ed-509a-5844-9ccf-f3528ba75535",
+      "name": "Workflow Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Validate Request: checks the shape of the webhook body (runs once per webhook call).\n// Input item: { body, headers, ..., backend_url, max_urls } (headers/body come from the Webhook node,\n// backend_url/max_urls from the \"Workflow Config\" node).\nconst body = $json.body;\nconst maxUrls = $json.max_urls;\n\nconst fail = (httpStatus, code, message) => ({\n  json: { ok: false, http_status: httpStatus, response: { status: 'error', error: { code, message } } },\n});\n\nif (body === null || typeof body !== 'object' || Array.isArray(body)) {\n  return fail(400, 'invalid_payload', 'The request body must be a JSON object such as {\"urls\": [\"https://example.com/article\"]}.');\n}\nif (!Array.isArray(body.urls)) {\n  return fail(400, 'invalid_payload', '\"urls\" must be an array of URL strings.');\n}\nif (body.urls.length === 0) {\n  return fail(400, 'invalid_payload', '\"urls\" must contain at least one URL.');\n}\nif (body.urls.length > maxUrls) {\n  return fail(400, 'too_many_urls', `At most ${maxUrls} URLs are allowed per request (received ${body.urls.length}).`);\n}\nif (body.force !== undefined && typeof body.force !== 'boolean') {\n  return fail(400, 'invalid_payload', '\"force\" must be true or false.');\n}\n\nreturn {\n  json: {\n    ok: true,\n    backend_url: String($json.backend_url).replace(/\\/+$/, ''),\n    urls_raw: body.urls,\n    force: body.force === true,\n  },\n};\n"
+      },
+      "id": "607b21fd-81fa-502c-b95c-d01c7ec02284",
+      "name": "Validate Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "88a5e106-f58b-5496-88f4-b040ab0d94e4",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "7238f930-542b-548d-a8fb-33bc7ad55fc9",
+      "name": "Request Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        660,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Validate URL List: checks every URL, drops duplicates, keeps the rest in the original order.\n// Rejected URLs are reported back to the caller (they are never sent to the backend).\nconst MAX_URL_LENGTH = 2048;\nconst seen = new Set();\nconst urls = [];\nconst rejected = [];\nlet duplicatesRemoved = 0;\n\n// NOTE: the n8n Code-node sandbox has no `URL` constructor (ReferenceError), so URLs are parsed with\n// regular expressions. This is a coarse first filter: the backend validates every URL again (and is the\n// authority on SSRF rules), so nothing here needs to be exhaustive.\nconst parseHttpUrl = (value) => {\n  const schemeMatch = /^([a-z][a-z0-9+.-]*):/i.exec(value);\n  if (!schemeMatch) return { error: 'Not a valid absolute URL.' };\n  const scheme = schemeMatch[1].toLowerCase();\n  if (scheme !== 'http' && scheme !== 'https') return { error: 'Only http and https URLs are supported.' };\n  const m = /^[a-z]+:\\/\\/([^\\/?#]*)([^?#]*)(\\?[^#]*)?(#.*)?$/i.exec(value);\n  if (!m || /\\s/.test(value) || value.indexOf('\\\\') !== -1) return { error: 'Not a valid absolute URL.' };\n  if (m[1].indexOf('@') !== -1) return { error: 'URLs with embedded credentials are not allowed.' };\n  const hp = /^(\\[[0-9a-f:.]+\\]|[^:\\[\\]]+)(?::(\\d{1,5}))?$/i.exec(m[1]);\n  if (!hp || (hp[2] !== undefined && Number(hp[2]) > 65535)) return { error: 'Not a valid absolute URL.' };\n  const defaultPort = scheme === 'https' ? '443' : '80';\n  const port = hp[2] !== undefined && hp[2] !== defaultPort ? `:${hp[2]}` : '';\n  // Duplicate key: scheme, lower-case host, non-default port, path without trailing slash, query. Fragment ignored.\n  return { key: `${scheme}://${hp[1].toLowerCase()}${port}${m[2].replace(/\\/+$/, '')}${m[3] || ''}` };\n};\n\nconst reject = (value, message) => {\n  const shown = typeof value === 'string' ? value : JSON.stringify(value);\n  rejected.push({\n    status: 'failed',\n    requested_url: String(shown).slice(0, 300),\n    source_url: null,\n    document_id: null,\n    source_title: null,\n    chunk_count: 0,\n    error_code: 'invalid_url',\n    error_message: message,\n    rejected_by: 'n8n',\n  });\n};\n\nfor (const raw of $json.urls_raw) {\n  if (typeof raw !== 'string' || raw.trim() === '') {\n    reject(raw, 'Each URL must be a non-empty string.');\n    continue;\n  }\n  const value = raw.trim();\n  if (value.length > MAX_URL_LENGTH) {\n    reject(value, 'URL is too long.');\n    continue;\n  }\n  const parsed = parseHttpUrl(value);\n  if (parsed.error) {\n    reject(value, parsed.error);\n    continue;\n  }\n  if (seen.has(parsed.key)) {\n    duplicatesRemoved += 1;\n    continue;\n  }\n  seen.add(parsed.key);\n  urls.push(value);\n}\n\nif (urls.length === 0) {\n  return {\n    json: {\n      ok: false,\n      http_status: 422,\n      response: {\n        status: 'failed',\n        total_urls: rejected.length,\n        successful: 0,\n        failed: rejected.length,\n        skipped: 0,\n        duplicates_removed: duplicatesRemoved,\n        results: rejected,\n        error: { code: 'no_valid_urls', message: 'None of the submitted URLs is valid.' },\n      },\n    },\n  };\n}\n\nreturn {\n  json: {\n    ok: true,\n    backend_url: $json.backend_url,\n    urls,\n    force: $json.force,\n    rejected_results: rejected,\n    duplicates_removed: duplicatesRemoved,\n  },\n};\n"
+      },
+      "id": "2b182b8d-9cb0-57cb-9403-49209a40ab3f",
+      "name": "Validate URL List",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        -80
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c530dfd8-0e7a-5a34-82ee-c1dc72a50c14",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "5eb68538-9572-52a4-aa45-826315a54469",
+      "name": "Any Valid URLs?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1100,
+        -80
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.backend_url }}/api/v1/ingestion/urls",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ urls: $json.urls, force: $json.force }) }}",
+        "options": {
+          "timeout": 300000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "9b69f4fa-ac8e-5079-bec0-35741fd797a5",
+      "name": "HTTP Request to Python Backend",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1320,
+        -160
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Process Ingestion Response: turns the backend reply (or a failure) into the webhook response.\n// Input item: the HTTP Request node output (fullResponse): { statusCode, headers, body } or { error }.\nconst prev = $('Validate URL List').first().json;\nconst rejected = prev.rejected_results || [];\nconst duplicatesRemoved = prev.duplicates_removed || 0;\n\nconst respond = (httpStatus, response) => ({ json: { http_status: httpStatus, response } });\nconst fail = (httpStatus, code, message) =>\n  respond(httpStatus, { status: 'error', error: { code, message } });\n\n// Network-level failure (connection refused, DNS, timeout): the HTTP node continues on error.\nif ($json.statusCode === undefined) {\n  const text = typeof $json.error === 'string' ? $json.error : JSON.stringify($json.error || '');\n  if (/time(d)?[ -]?out|ETIMEDOUT|ESOCKETTIMEDOUT/i.test(text)) {\n    return fail(504, 'backend_timeout', 'The ingestion backend did not respond in time. Documents may still be ingesting; retry the same request later (unchanged pages are skipped).');\n  }\n  return fail(502, 'backend_unreachable', 'The ingestion backend could not be reached.');\n}\n\nconst status = $json.statusCode;\nconst body = $json.body;\n\nif (status >= 500) {\n  return fail(502, 'backend_error', 'The ingestion backend reported an internal error.');\n}\nif (status !== 200) {\n  const detail = body && body.error && typeof body.error.message === 'string' ? body.error.message : `HTTP ${status}`;\n  return fail(502, 'backend_rejected_request', `The ingestion backend rejected the request: ${detail}`);\n}\nif (!body || typeof body !== 'object' || !Array.isArray(body.results)) {\n  return fail(502, 'bad_backend_response', 'The ingestion backend returned an unexpected response.');\n}\n\nconst failed = (body.failed || 0) + rejected.length;\nconst successful = body.successful || 0;\nconst state = failed === 0 ? 'completed' : successful === 0 ? 'failed' : 'partial';\nconst httpStatus = state === 'completed' ? 200 : state === 'partial' ? 207 : 422;\n\nreturn respond(httpStatus, {\n  status: state,\n  total_urls: (body.total_urls || 0) + rejected.length,\n  successful,\n  failed,\n  skipped: body.skipped || 0,\n  duplicates_removed: duplicatesRemoved,\n  results: [...body.results, ...rejected],\n});\n"
+      },
+      "id": "f030c36c-a5c4-59f0-ae30-9e3910136256",
+      "name": "Process Ingestion Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        -160
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json.response) }}",
+        "options": {
+          "responseCode": "={{ $json.http_status }}"
+        }
+      },
+      "id": "ef5fc35a-f70d-56eb-98f4-22f468a9300b",
+      "name": "Return Webhook Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1760,
+        0
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Workflow Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Workflow Config": {
+      "main": [
+        [
+          {
+            "node": "Validate Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Request": {
+      "main": [
+        [
+          {
+            "node": "Request Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Request Valid?": {
+      "main": [
+        [
+          {
+            "node": "Validate URL List",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return Webhook Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate URL List": {
+      "main": [
+        [
+          {
+            "node": "Any Valid URLs?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any Valid URLs?": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request to Python Backend",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return Webhook Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request to Python Backend": {
+      "main": [
+        [
+          {
+            "node": "Process Ingestion Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Process Ingestion Response": {
+      "main": [
+        [
+          {
+            "node": "Return Webhook Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "1e249d98-1c64-535e-9885-19d7e72805d8",
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "id": "researchIngestion",
+  "tags": []
+}
